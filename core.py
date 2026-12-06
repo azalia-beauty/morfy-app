@@ -12,7 +12,7 @@ UA = "Mozilla/5.0 (Linux; Android 14) Morfy/1.0"
 BT = "`" * 3
 
 PROV = {
-    "groq": ("https://api.groq.com/openai/v1", "llama-3.3-70b-versatile"),
+    "groq": ("https://api.groq.com/openai/v1", "openai/gpt-oss-120b"),
     "openrouter": ("https://openrouter.ai/api/v1", "meta-llama/llama-3.3-70b-instruct:free"),
     "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.0-flash"),
     "anthropic": ("https://api.anthropic.com/v1", "claude-sonnet-5-5"),
