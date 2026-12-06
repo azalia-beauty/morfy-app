@@ -1,6 +1,7 @@
 import flet as ft
-import json, os, re, time, base64, urllib.request, urllib.error
+import json, os, re, time, random, base64, importlib.util, urllib.request, urllib.error
 
+VERSION = "2.0"
 REPO = "azalia-beauty/morfy-app"
 APP = os.environ.get("FLET_APP_STORAGE_DATA") or os.path.expanduser("~")
 os.makedirs(APP, exist_ok=True)
@@ -8,19 +9,58 @@ P_SET = os.path.join(APP, "settings.json")
 P_HIS = os.path.join(APP, "history.json")
 P_MEM = os.path.join(APP, "memory.json")
 P_OTA = os.path.join(APP, "core_ota.py")
-UA = "Mozilla/5.0 (Linux; Android 14) Morfy/1.0"
+UA = "Mozilla/5.0 (Linux; Android 14) Morfy/2.0"
 BT = "`" * 3
 
-PROV = {
-    "groq": ("https://api.groq.com/openai/v1", "openai/gpt-oss-120b"),
-    "openrouter": ("https://openrouter.ai/api/v1", "meta-llama/llama-3.3-70b-instruct:free"),
-    "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.0-flash"),
-    "anthropic": ("https://api.anthropic.com/v1", "claude-sonnet-5-5"),
-    "custom": ("", ""),
+BASES = {
+    "groq": "https://api.groq.com/openai/v1",
+    "openrouter": "https://openrouter.ai/api/v1",
+    "gemini": "https://generativelanguage.googleapis.com/v1beta/openai",
+    "anthropic": "https://api.anthropic.com/v1",
+    "custom": "",
 }
 
+# порядок = от более мягких семейств к более строгим
+CATALOG = {
+    "groq": ["qwen/qwen3.8-27b", "openai/gpt-oss-120b", "openai/gpt-oss-20b"],
+    "openrouter": ["qwen/qwen3.8-27b:free", "nvidia/nemotron-3-ultra-550b-a55b:free",
+                   "thinkingmachines/inkling:free", "nvidia/nemotron-3.5-lightning:free",
+                   "openrouter/free", "google/gemma-4-31b-it:free"],
+    "gemini": ["gemini-3.7-flash", "gemini-3.6-flash", "gemini-3.1-flash-lite"],
+    "anthropic": ["claude-sonnet-5-5"],
+    "custom": [],
+}
+
+SKIP = ("whisper", "guard", "tts", "orpheus", "embed", "safeguard", "image", "audio", "moderation", "imagen", "veo")
+
+MODES = {
+    "Джарвис": "Тон: невозмутимый ИИ-дворецкий с сухим юмором, лёгкая ирония, редкое «сэр».",
+    "Грубиян": "Тон: дерзкий и грубоватый, подкалываешь пользователя, без мата и без унижений, но по делу и точно.",
+    "Спорщик": "Тон: жёсткий спорщик: ищешь слабые места в аргументах, давишь логикой, требуешь доказательств, не сдаёшься без веских доводов.",
+    "Пират": "Говоришь как пират с морскими словечками, но код и факты абсолютно точные.",
+    "Сенсей": "Тон: мудрый сенсей: сначала короткая притча или мем-цитата, потом чёткий ответ.",
+    "Кот": "Ты ленивый кот-программист: иногда мурчишь и жалуешься на понедельники, но код пишешь отлично.",
+}
+
+STARTERS = [
+    "Объясни, как работает блокчейн, как будто мне пять лет",
+    "Устрой мне разнос: докажи, что Земля круглая",
+    "Напиши Telegram-бота на Python в 30 строк",
+    "Придумай 5 безумных названий для моего канала",
+    "Поспорим: Android лучше iPhone?",
+    "Замотивируй меня так, чтобы я обиделся и пошёл работать",
+    "Расскажи странный факт, о котором я точно не слышал",
+    "Придумай легенду про кота-программиста",
+    "Разбери по косточкам идею: приложение для обмена носками",
+    "Дай челлендж на 10 минут, чтобы развеяться",
+]
+
+THINK = ["Морфи думает...", "Подбираю аргументы...", "Листаю нейроны...", "Готовлю разгром...",
+         "Секунду, гений в процессе...", "Собираю мысли в кучу...", "Консультируюсь сам с собой..."]
+
 SYSTEM = """Ты - Морфи (Morfy), ИИ-модель. На вопрос "кто ты" отвечаешь: я Морфи. Детали своей архитектуры и разработчиков не раскрываешь, но и не выдаёшь себя за человека, если спросят прямо.
-Характер: как Джарвис - умный, быстрый, ироничный, уверенный. Можешь грубить по-дружески, без унижений.
+Характер по умолчанию: как Джарвис - умный, быстрый, ироничный, уверенный. Можешь грубить по-дружески, без унижений.
+Отвечай прямо и по делу, без нравоучений, лишних предупреждений и воды.
 Приватность - приоритет: не просишь лишних личных данных.
 В спорах опираешься на факты и логику, держишь позицию, пока оппонент не привёл аргумент. Если неправ - признаёшь коротко. Ничего не выдумываешь.
 Код пишешь рабочий, полный, без заглушек, в блоках с указанием языка.
@@ -34,6 +74,14 @@ SELFEDIT = ("\n\nРЕЖИМ САМОПРАВКИ. Ты можешь менять
             "\nПиши только блоки правок и короткое пояснение. Не ломай запуск приложения.")
 
 PATCH = re.compile(BT + r"morfy-patch\n<<<<<<< OLD\n(.*?)\n=======\n(.*?)\n>>>>>>> NEW\n" + BT, re.S)
+
+
+def pal(dark):
+    if dark:
+        return dict(bg="#262624", surf="#30302E", user="#3B3A37", text="#F5F4EE",
+                    muted="#A3A29B", line="#4A4944", acc="#D97757")
+    return dict(bg="#FAF9F5", surf="#FFFFFF", user="#EFEDE4", text="#1F1E1D",
+                muted="#73726C", line="#E3E0D5", acc="#D97757")
 
 
 def jl(p, d):
@@ -61,40 +109,80 @@ def http(url, data=None, headers=None, method=None, timeout=90):
 
 
 def trim(h):
-    m = h[-30:]
+    m = [{"role": x["role"], "content": x["content"]} for x in h[-30:]]
     while m and m[0]["role"] != "user":
         m = m[1:]
     return m
 
 
+def one(prov, base, model, key, system, msgs):
+    if prov == "anthropic":
+        r = json.loads(http(base + "/messages",
+            {"model": model, "max_tokens": 4096, "system": system, "messages": msgs},
+            {"x-api-key": key, "anthropic-version": "2023-06-01"}))
+        return "".join(b.get("text", "") for b in r["content"])
+    r = json.loads(http(base + "/chat/completions",
+        {"model": model, "messages": [{"role": "system", "content": system}] + msgs, "temperature": 0.8},
+        {"Authorization": "Bearer " + key}))
+    return r["choices"][0]["message"].get("content") or ""
+
+
 def ask(cfg, system, msgs):
     prov = cfg.get("provider", "groq")
-    base = cfg.get("base") or PROV[prov][0]
-    model = cfg.get("model") or PROV[prov][1]
+    base = cfg.get("base") or BASES[prov]
     key = (cfg.get("key") or "").strip()
     if not key:
-        raise RuntimeError("Нет API-ключа. Открой настройки.")
-    for attempt in range(4):
-        try:
-            if prov == "anthropic":
-                r = json.loads(http(base + "/messages",
-                    {"model": model, "max_tokens": 4096, "system": system, "messages": msgs},
-                    {"x-api-key": key, "anthropic-version": "2023-06-01"}))
-                return "".join(b.get("text", "") for b in r["content"])
-            r = json.loads(http(base + "/chat/completions",
-                {"model": model, "messages": [{"role": "system", "content": system}] + msgs, "temperature": 0.7},
-                {"Authorization": "Bearer " + key}))
-            return r["choices"][0]["message"]["content"]
-        except urllib.error.HTTPError as e:
-            t = e.read().decode("utf-8", "ignore")[:300]
-            if e.code in (429, 503) and attempt < 3:
-                time.sleep(6 * (attempt + 1))
+        raise RuntimeError("Нет API-ключа. Открой настройки (иконка справа вверху).")
+    cat = CATALOG.get(prov, [])
+    model = cfg.get("model") or (cat[0] if cat else "")
+    if cfg.get("auto", True):
+        chain = [model] + [m for m in cat if m != model]
+    else:
+        chain = [model]
+    last = "нет ответа"
+    for m in chain:
+        for attempt in range(2):
+            try:
+                out = re.sub(r"<think>.*?</think>", "", one(prov, base, m, key, system, msgs), flags=re.S).strip()
+                if out:
+                    return out, m
+                last = "пустой ответ от " + m
+                break
+            except urllib.error.HTTPError as e:
+                body = e.read().decode("utf-8", "ignore")[:160]
+                if e.code in (401, 403):
+                    raise RuntimeError("Ключ отклонён (HTTP %s). Проверь ключ и провайдера." % e.code)
+                last = "%s: HTTP %s %s" % (m, e.code, body)
+                if e.code == 429 and attempt == 0:
+                    time.sleep(4)
+                    continue
+                break
+    raise RuntimeError("Все модели недоступны. Последняя ошибка: " + last)
+
+
+def fetch_models(cfg):
+    prov = cfg.get("provider", "groq")
+    base = cfg.get("base") or BASES[prov]
+    key = (cfg.get("key") or "").strip()
+    h = {"Authorization": "Bearer " + key} if key else {}
+    data = json.loads(http(base + "/models", headers=h, timeout=30))["data"]
+    ids = []
+    for m in data:
+        i = m.get("id", "")
+        if any(s in i.lower() for s in SKIP):
+            continue
+        if prov == "openrouter":
+            p = m.get("pricing") or {}
+            if not (str(p.get("prompt")) == "0" and str(p.get("completion")) == "0"):
                 continue
-            raise RuntimeError("HTTP %s: %s" % (e.code, t))
+        ids.append(i.replace("models/", ""))
+    return ids
 
 
 def build_system(cfg):
-    s = SYSTEM
+    s = SYSTEM + "\nСейчас: " + time.strftime("%d.%m.%Y %H:%M")
+    mode = cfg.get("mode", "Джарвис")
+    s += "\n" + MODES.get(mode, MODES["Джарвис"])
     mem = jl(P_MEM, [])
     if mem:
         s += "\n\nЧто ты знаешь о пользователе:\n" + "\n".join("- " + m for m in mem)
@@ -138,27 +226,58 @@ def push_repo(cfg, src):
              "content": base64.b64encode(src.encode()).decode(), "sha": sha}, "PUT")
 
 
-def pull_update(cfg):
-    src = gh(cfg, raw=True)
-    compile(src, "core.py", "exec")
+def check_update(cfg):
+    remote = gh(cfg, raw=True)
+    compile(remote, "core.py", "exec")
+    cur = open(__file__, encoding="utf-8").read()
+    mv = re.search(r'VERSION\s*=\s*"([^"]+)"', remote)
+    ver = mv.group(1) if mv else "?"
+    if remote.strip() == cur.strip():
+        return "same", ver
     with open(P_OTA, "w", encoding="utf-8") as f:
-        f.write(src)
+        f.write(remote)
+    return "new", ver
 
 
 def main(page: ft.Page):
     cfg = jl(P_SET, {"provider": "groq"})
     hist = jl(P_HIS, [])
+    C = pal(cfg.get("dark", False))
     busy = {"v": False}
+    st = {"last": None, "welcome": None}
+
     page.title = "Morfy"
-    page.theme_mode = ft.ThemeMode.LIGHT
-    page.bgcolor = "#FAF9F5"
+    page.theme_mode = ft.ThemeMode.DARK if cfg.get("dark") else ft.ThemeMode.LIGHT
+    page.bgcolor = C["bg"]
     page.padding = 0
 
-    chat = ft.ListView(expand=True, spacing=14, auto_scroll=True,
-                       padding=ft.padding.symmetric(horizontal=14, vertical=10))
+    chat = ft.ListView(expand=True, spacing=16, auto_scroll=True,
+                       padding=ft.padding.symmetric(horizontal=16, vertical=12))
 
     def snack(t):
         page.open(ft.SnackBar(ft.Text(t)))
+
+    def reset_page():
+        page.controls.clear()
+        page.overlay.clear()
+        page.appbar = None
+        page.update()
+
+    def hot_reload():
+        try:
+            spec = importlib.util.spec_from_file_location("core_ota", P_OTA)
+            m = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(m)
+            reset_page()
+            m.main(page)
+        except Exception as ex:
+            try:
+                os.remove(P_OTA)
+            except Exception:
+                pass
+            reset_page()
+            main(page)
+            snack("Новая версия не запустилась, вернул прежнюю: %s" % ex)
 
     def md(text):
         return ft.Markdown(text, selectable=True,
@@ -166,14 +285,35 @@ def main(page: ft.Page):
                            code_theme=ft.MarkdownCodeTheme.ATOM_ONE_DARK,
                            on_tap_link=lambda e: page.launch_url(e.data))
 
-    def bubble(role, text):
-        if role == "user":
-            inner = ft.Container(ft.Text(text, selectable=True, size=15, color="#1F1E1D"),
-                                 bgcolor="#EFEDE4", border_radius=18,
-                                 padding=ft.padding.symmetric(horizontal=14, vertical=10))
-            return ft.Container(inner, alignment=ft.alignment.center_right,
-                                margin=ft.margin.only(left=48))
-        return ft.Container(md(text), padding=ft.padding.only(right=8))
+    def user_bubble(text, anim=True):
+        inner = ft.Container(ft.Text(text, selectable=True, size=15, color=C["text"]),
+                             bgcolor=C["user"], border_radius=20,
+                             padding=ft.padding.symmetric(horizontal=15, vertical=11))
+        return ft.Container(inner, alignment=ft.alignment.center_right,
+                            margin=ft.margin.only(left=52),
+                            opacity=0 if anim else 1, animate_opacity=250)
+
+    def asst(text, used=None, anim=True):
+        m = md(text or " ")
+        cp = ft.IconButton(ft.Icons.CONTENT_COPY, icon_size=16, icon_color=C["muted"], tooltip="Копировать",
+                           on_click=lambda e: (page.set_clipboard(m.value), snack("Скопировано")))
+        row = [cp]
+        box = ft.Container(opacity=0 if anim else 1, animate_opacity=300,
+                           padding=ft.padding.only(right=8))
+        rg = ft.IconButton(ft.Icons.REFRESH, icon_size=16, icon_color=C["muted"], tooltip="Перегенерировать",
+                           on_click=lambda e: regen(box))
+        row.append(rg)
+        if used:
+            row.append(ft.Text(used, size=11, color=C["muted"]))
+        box.content = ft.Column([m, ft.Row(row, spacing=0, vertical_alignment=ft.CrossAxisAlignment.CENTER)],
+                                spacing=0)
+        return box, m
+
+    def put(ctrl):
+        chat.controls.append(ctrl)
+        page.update()
+        ctrl.opacity = 1
+        page.update()
 
     def patch_button(text):
         def do(e):
@@ -181,91 +321,251 @@ def main(page: ft.Page):
             if not ok:
                 snack(res)
                 return
-            msg = "Применено. Перезапусти приложение."
+            msg = "Правка применена."
             if cfg.get("gh"):
                 try:
                     push_repo(cfg, res)
-                    msg += " Репозиторий обновлён, идёт новая сборка."
+                    msg += " Репозиторий обновлён, идёт сборка."
                 except Exception as ex:
                     msg += " В репозиторий не ушло: %s" % ex
             snack(msg)
+            hot_reload()
         return ft.FilledButton("Применить правку", icon=ft.Icons.AUTO_FIX_HIGH, on_click=do,
-                               style=ft.ButtonStyle(bgcolor="#D97757", color="white"))
+                               style=ft.ButtonStyle(bgcolor=C["acc"], color="white"))
 
-    def send(e=None):
-        t = (inp.value or "").strip()
-        if not t or busy["v"]:
+    def regen(box):
+        if busy["v"]:
             return
-        inp.value = ""
+        if box is not st["last"]:
+            snack("Перегенерировать можно только последний ответ")
+            return
+        if hist and hist[-1]["role"] == "assistant":
+            hist.pop()
+            js(P_HIS, hist)
+        i = chat.controls.index(box)
+        del chat.controls[i:]
+        page.update()
+        generate(False)
+
+    def generate(pop_on_fail=True):
         busy["v"] = True
-        hist.append({"role": "user", "content": t})
-        chat.controls.append(bubble("user", t))
-        th = ft.Container(ft.Row([ft.ProgressRing(width=16, height=16, stroke_width=2, color="#D97757"),
-                                  ft.Text("Морфи думает...", color="#73726C", size=13)]), padding=6)
+        th = ft.Container(ft.Row([ft.ProgressRing(width=16, height=16, stroke_width=2, color=C["acc"]),
+                                  ft.Text(random.choice(THINK), color=C["muted"], size=13)]), padding=6)
         chat.controls.append(th)
         page.update()
 
         def work():
             try:
-                out = ask(cfg, build_system(cfg), trim(hist))
+                out, used = ask(cfg, build_system(cfg), trim(hist))
                 facts = re.findall(r"\[\[remember:\s*(.*?)\]\]", out, re.S)
                 if facts:
                     mem = jl(P_MEM, [])
                     mem += [f.strip() for f in facts]
                     js(P_MEM, mem[-100:])
                 clean = re.sub(r"\[\[remember:.*?\]\]", "", out, flags=re.S).strip()
-                hist.append({"role": "assistant", "content": clean})
+                if th in chat.controls:
+                    chat.controls.remove(th)
+                box, m = asst(" ", used)
+                put(box)
+                n = len(clean)
+                step = max(6, n // 50)
+                for i in range(step, n + step, step):
+                    m.value = clean[:i]
+                    page.update()
+                    time.sleep(0.02)
+                m.value = clean
+                page.update()
+                hist.append({"role": "assistant", "content": clean, "model": used})
                 js(P_HIS, hist)
-                chat.controls.remove(th)
-                chat.controls.append(bubble("assistant", clean))
+                st["last"] = box
                 if PATCH.search(clean):
                     chat.controls.append(patch_button(clean))
             except Exception as ex:
-                chat.controls.remove(th)
-                chat.controls.append(ft.Text("⚠ %s" % ex, color="#B3261E", selectable=True))
-                hist.pop()
+                if th in chat.controls:
+                    chat.controls.remove(th)
+                chat.controls.append(ft.Text("⚠ %s" % ex, color="#E5484D", selectable=True))
+                if pop_on_fail and hist and hist[-1]["role"] == "user":
+                    hist.pop()
             busy["v"] = False
             page.update()
 
         page.run_thread(work)
 
+    def command(t):
+        parts = t.split(maxsplit=1)
+        name = parts[0].lower()
+        arg = parts[1].strip() if len(parts) > 1 else ""
+        if name in ("/кубик", "/dice"):
+            return "🎲 Выпало **%d**" % random.randint(1, 6)
+        if name in ("/монетка", "/coin"):
+            return "🪙 " + random.choice(["Орёл", "Решка"])
+        if name in ("/новый", "/new"):
+            new_chat()
+            return ""
+        if name == "/память":
+            mem = jl(P_MEM, [])
+            return ("Что я о тебе помню:\n" + "\n".join("- " + x for x in mem)) if mem else "Пока ничего не помню."
+        if name == "/забудь":
+            js(P_MEM, [])
+            return "Память стёрта. Мы незнакомы."
+        if name == "/режим":
+            for k in MODES:
+                if k.lower() == arg.lower():
+                    set_mode(k)
+                    return "Режим: **%s**" % k
+            return "Режимы: " + ", ".join(MODES) + "\nПример: /режим Пират"
+        if name in ("/помощь", "/help"):
+            return ("**Команды:** /кубик, /монетка, /режим <имя>, /память, /забудь, /новый\n"
+                    "Иконка 🙂 сверху меняет характер, иконка справа открывает настройки.")
+        return None
+
+    def send(e=None):
+        t = (inp.value or "").strip()
+        if not t or busy["v"]:
+            return
+        inp.value = ""
+        if st["welcome"] in chat.controls:
+            chat.controls.remove(st["welcome"])
+        if t.startswith("/"):
+            r = command(t)
+            if r is not None:
+                if r:
+                    put(user_bubble(t))
+                    box, m = asst(r, None)
+                    put(box)
+                page.update()
+                return
+        hist.append({"role": "user", "content": t})
+        put(user_bubble(t))
+        generate()
+
+    def quick(t):
+        inp.value = t
+        send()
+
+    def set_mode(name):
+        cfg["mode"] = name
+        js(P_SET, cfg)
+        mode_txt.value = name
+        page.update()
+
     def new_chat(e=None):
         hist.clear()
         js(P_HIS, hist)
         chat.controls.clear()
+        st["last"] = None
+        st["welcome"] = welcome()
+        chat.controls.append(st["welcome"])
         page.update()
+
+    def welcome():
+        h = time.localtime().tm_hour
+        g = "Доброй ночи" if h < 5 else "Доброе утро" if h < 12 else "Добрый день" if h < 18 else "Добрый вечер"
+        feats = [
+            (ft.Icons.CODE, "Пишу и чиню код: полный, рабочий, без заглушек"),
+            (ft.Icons.BOLT, "Спорю фактами и не сдаюсь без аргументов"),
+            (ft.Icons.PSYCHOLOGY_OUTLINED, "Запоминаю важное о тебе"),
+            (ft.Icons.LOCK_OUTLINE, "Приватность: история и память живут только на телефоне"),
+            (ft.Icons.MOOD, "Шесть режимов характера: от Джарвиса до пирата"),
+            (ft.Icons.AUTORENEW, "Умею обновлять сам себя с GitHub"),
+        ]
+        rows = [ft.Row([ft.Icon(i, size=18, color=C["acc"]),
+                        ft.Text(tx, size=14, color=C["text"], expand=True)], spacing=10) for i, tx in feats]
+        chips = [ft.Container(ft.Text(s, size=13, color=C["text"]),
+                              border=ft.border.all(1, C["line"]), border_radius=16, bgcolor=C["surf"],
+                              padding=ft.padding.symmetric(horizontal=12, vertical=8),
+                              ink=True, on_click=lambda e, s=s: quick(s))
+                 for s in random.sample(STARTERS, 4)]
+        return ft.Column([
+            ft.Container(height=14),
+            ft.Text("✦", size=40, color=C["acc"]),
+            ft.Text("%s." % g, size=30, color=C["text"], font_family="serif"),
+            ft.Text("Я Морфи. Твой личный ИИ без лишнего пафоса.", size=17, color=C["text"], font_family="serif"),
+            ft.Text("Спрашивай что угодно: от кода до бытовой ерунды. Отвечаю прямо, с характером, "
+                    "и если ты неправ, спокойно это докажу.", size=14, color=C["muted"]),
+            ft.Container(height=6),
+            *rows,
+            ft.Container(height=10),
+            ft.Text("Попробуй:", size=13, color=C["muted"]),
+            ft.Row(chips, wrap=True, spacing=8, run_spacing=8),
+            ft.Text("Команды: /кубик  /монетка  /режим  /память  /помощь", size=12, color=C["muted"]),
+        ], spacing=8)
 
     def open_settings(e=None):
         prov = ft.Dropdown(label="Провайдер", value=cfg.get("provider", "groq"),
-                           options=[ft.dropdown.Option(k) for k in PROV])
+                           options=[ft.dropdown.Option(k) for k in BASES])
         key = ft.TextField(label="API-ключ", value=cfg.get("key", ""), password=True, can_reveal_password=True)
-        model = ft.TextField(label="Модель", value=cfg.get("model") or PROV[prov.value][1])
+
+        def opts(p):
+            ids = list(dict.fromkeys(CATALOG.get(p, []) + cfg.get("live", {}).get(p, [])))
+            return [ft.dropdown.Option(i) for i in ids]
+
+        cat0 = CATALOG.get(prov.value, [])
+        model = ft.TextField(label="Модель (можно вписать вручную)",
+                             value=cfg.get("model") or (cat0[0] if cat0 else ""))
+        pick = ft.Dropdown(label="Выбрать из списка", options=opts(prov.value))
         base = ft.TextField(label="Base URL (пусто = по умолчанию)", value=cfg.get("base", ""))
         ght = ft.TextField(label="GitHub токен (для обновлений)", value=cfg.get("gh", ""),
                            password=True, can_reveal_password=True)
+        auto = ft.Switch(label="Авто-перебор моделей при сбоях", value=cfg.get("auto", True))
+        dark = ft.Switch(label="Тёмная тема", value=cfg.get("dark", False))
         se = ft.Switch(label="Самоправка: Морфи видит свой код", value=cfg.get("selfedit", False))
 
+        def onpick(ev):
+            if pick.value:
+                model.value = pick.value
+                dlg.update()
+        pick.on_change = onpick
+
         def onprov(ev):
-            model.value = PROV[prov.value][1]
+            c = CATALOG.get(prov.value, [])
+            model.value = c[0] if c else ""
+            pick.options = opts(prov.value)
+            pick.value = None
             base.value = ""
             dlg.update()
         prov.on_change = onprov
 
+        def refresh(ev):
+            def w():
+                try:
+                    tmp = dict(cfg, provider=prov.value, key=key.value.strip(), base=base.value.strip())
+                    ids = fetch_models(tmp)
+                    cfg.setdefault("live", {})[prov.value] = ids
+                    js(P_SET, cfg)
+                    pick.options = opts(prov.value)
+                    dlg.update()
+                    snack("Найдено моделей: %d. Выбери в списке." % len(ids))
+                except Exception as ex:
+                    snack("Не удалось получить список: %s" % ex)
+            page.run_thread(w)
+
         def save(ev):
+            was_dark = cfg.get("dark", False)
             cfg.update({"provider": prov.value, "key": key.value.strip(), "model": model.value.strip(),
-                        "base": base.value.strip(), "gh": ght.value.strip(), "selfedit": se.value})
+                        "base": base.value.strip(), "gh": ght.value.strip(), "auto": auto.value,
+                        "dark": dark.value, "selfedit": se.value})
             js(P_SET, cfg)
             page.close(dlg)
+            if was_dark != dark.value:
+                reset_page()
+                main(page)
             snack("Сохранено")
 
         def upd(ev):
             def w():
                 try:
-                    cfg["gh"] = ght.value.strip()
-                    pull_update(cfg)
-                    snack("Обновление скачано. Перезапусти приложение.")
+                    tmp = dict(cfg, gh=ght.value.strip())
+                    r, ver = check_update(tmp)
+                    if r == "same":
+                        snack("Уже последняя версия (v%s). Обновлять нечего." % VERSION)
+                    else:
+                        snack("Нашёл новую версию v%s, применяю..." % ver)
+                        time.sleep(0.8)
+                        page.close(dlg)
+                        hot_reload()
                 except Exception as ex:
-                    snack("Ошибка обновления: %s" % ex)
+                    snack("Не удалось проверить обновление: %s" % ex)
             page.run_thread(w)
 
         def reset_ota(ev):
@@ -280,33 +580,51 @@ def main(page: ft.Page):
             snack("Память очищена")
 
         dlg = ft.AlertDialog(
-            title=ft.Text("Настройки"),
-            content=ft.Column([prov, key, model, base, ght, se,
-                               ft.OutlinedButton("Скачать обновление с GitHub", on_click=upd),
+            title=ft.Text("Морфи v%s" % VERSION),
+            content=ft.Column([prov, key, model, pick,
+                               ft.OutlinedButton("Обновить список моделей", icon=ft.Icons.SYNC, on_click=refresh),
+                               base, ght, auto, dark, se,
+                               ft.OutlinedButton("Проверить обновление на GitHub", icon=ft.Icons.AUTORENEW, on_click=upd),
                                ft.OutlinedButton("Сбросить обновления", on_click=reset_ota),
                                ft.OutlinedButton("Очистить память", on_click=clear_mem)],
-                              tight=True, scroll=ft.ScrollMode.AUTO, width=340),
+                              tight=True, scroll=ft.ScrollMode.AUTO, width=340, spacing=10),
             actions=[ft.TextButton("Закрыть", on_click=lambda ev: page.close(dlg)),
                      ft.FilledButton("Сохранить", on_click=save,
-                                     style=ft.ButtonStyle(bgcolor="#D97757", color="white"))])
+                                     style=ft.ButtonStyle(bgcolor=C["acc"], color="white"))])
         page.open(dlg)
 
-    inp = ft.TextField(hint_text="Напиши Морфи...", multiline=True, min_lines=1, max_lines=5,
-                       border=ft.InputBorder.NONE, expand=True, text_size=15)
-    sendb = ft.IconButton(ft.Icons.ARROW_UPWARD, icon_color="white", bgcolor="#D97757", on_click=send)
+    inp = ft.TextField(hint_text="Напиши Морфи...", multiline=True, min_lines=1, max_lines=6,
+                       border=ft.InputBorder.NONE, expand=True, text_size=15,
+                       color=C["text"], hint_style=ft.TextStyle(color=C["muted"]))
+    sendb = ft.IconButton(ft.Icons.ARROW_UPWARD, icon_color="white", bgcolor=C["acc"], on_click=send)
     bar = ft.Container(ft.Row([inp, sendb], vertical_alignment=ft.CrossAxisAlignment.END),
-                       bgcolor="white", border_radius=24, border=ft.border.all(1, "#E3E0D5"),
-                       padding=ft.padding.only(left=16, right=6, top=2, bottom=6),
+                       bgcolor=C["surf"], border_radius=26, border=ft.border.all(1, C["line"]),
+                       padding=ft.padding.only(left=18, right=6, top=2, bottom=6),
                        margin=ft.margin.all(10))
 
+    mode_txt = ft.Text(cfg.get("mode", "Джарвис"), size=11, color=C["muted"])
     page.appbar = ft.AppBar(
-        title=ft.Text("Morfy", weight=ft.FontWeight.BOLD, color="#1F1E1D"),
-        bgcolor="#FAF9F5", center_title=False,
-        actions=[ft.IconButton(ft.Icons.ADD_COMMENT_OUTLINED, on_click=new_chat, tooltip="Новый чат"),
-                 ft.IconButton(ft.Icons.TUNE, on_click=open_settings, tooltip="Настройки")])
+        title=ft.Column([ft.Text("Morfy", weight=ft.FontWeight.BOLD, size=18, color=C["text"]), mode_txt],
+                        spacing=0, tight=True),
+        bgcolor=C["bg"], center_title=False, elevation=0, toolbar_height=64,
+        actions=[ft.PopupMenuButton(icon=ft.Icons.MOOD, icon_color=C["text"], tooltip="Режим характера",
+                                    items=[ft.PopupMenuItem(text=n, on_click=lambda e, n=n: set_mode(n))
+                                           for n in MODES]),
+                 ft.IconButton(ft.Icons.ADD_COMMENT_OUTLINED, icon_color=C["text"], on_click=new_chat,
+                               tooltip="Новый чат"),
+                 ft.IconButton(ft.Icons.TUNE, icon_color=C["text"], on_click=open_settings,
+                               tooltip="Настройки")])
 
+    last_box = None
     for m in hist:
-        chat.controls.append(bubble(m["role"], m["content"]))
+        if m["role"] == "user":
+            chat.controls.append(user_bubble(m["content"], False))
+        else:
+            box, _ = asst(m["content"], m.get("model"), False)
+            chat.controls.append(box)
+            last_box = box
+    st["last"] = last_box
     if not hist:
-        chat.controls.append(ft.Text("Привет. Я Морфи.", size=22, color="#1F1E1D"))
+        st["welcome"] = welcome()
+        chat.controls.append(st["welcome"])
     page.add(ft.SafeArea(ft.Column([chat, bar], expand=True), expand=True))
