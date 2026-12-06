@@ -1,7 +1,7 @@
 import flet as ft
 import json, os, re, time, random, base64, importlib.util, urllib.request, urllib.error
 
-VERSION = "2.0"
+VERSION = "2.2"
 REPO = "azalia-beauty/morfy-app"
 APP = os.environ.get("FLET_APP_STORAGE_DATA") or os.path.expanduser("~")
 os.makedirs(APP, exist_ok=True)
@@ -9,7 +9,7 @@ P_SET = os.path.join(APP, "settings.json")
 P_HIS = os.path.join(APP, "history.json")
 P_MEM = os.path.join(APP, "memory.json")
 P_OTA = os.path.join(APP, "core_ota.py")
-UA = "Mozilla/5.0 (Linux; Android 14) Morfy/2.0"
+UA = "Mozilla/5.0 (Linux; Android 14) Morfy/2.2"
 BT = "`" * 3
 
 BASES = {
@@ -17,6 +17,7 @@ BASES = {
     "openrouter": "https://openrouter.ai/api/v1",
     "gemini": "https://generativelanguage.googleapis.com/v1beta/openai",
     "anthropic": "https://api.anthropic.com/v1",
+    "local": "http://127.0.0.1:8080/v1",
     "custom": "",
 }
 
@@ -28,6 +29,7 @@ CATALOG = {
                    "openrouter/free", "google/gemma-4-31b-it:free"],
     "gemini": ["gemini-3.7-flash", "gemini-3.6-flash", "gemini-3.1-flash-lite"],
     "anthropic": ["claude-sonnet-5-5"],
+    "local": ["local"],
     "custom": [],
 }
 
@@ -97,7 +99,7 @@ def js(p, v):
         json.dump(v, f, ensure_ascii=False)
 
 
-def http(url, data=None, headers=None, method=None, timeout=90):
+def http(url, data=None, headers=None, method=None, timeout=300):
     h = {"User-Agent": UA}
     h.update(headers or {})
     body = json.dumps(data).encode() if data is not None else None
@@ -110,6 +112,8 @@ def http(url, data=None, headers=None, method=None, timeout=90):
 
 def trim(h):
     m = [{"role": x["role"], "content": x["content"]} for x in h[-30:]]
+    while sum(len(x["content"]) for x in m) > 12000 and len(m) > 1:
+        m = m[1:]
     while m and m[0]["role"] != "user":
         m = m[1:]
     return m
@@ -131,6 +135,9 @@ def ask(cfg, system, msgs):
     prov = cfg.get("provider", "groq")
     base = cfg.get("base") or BASES[prov]
     key = (cfg.get("key") or "").strip()
+    if prov == "local":
+        key = key or "x"
+        system = system + "\n/no_think"
     if not key:
         raise RuntimeError("Нет API-ключа. Открой настройки (иконка справа вверху).")
     cat = CATALOG.get(prov, [])
@@ -157,6 +164,10 @@ def ask(cfg, system, msgs):
                     time.sleep(4)
                     continue
                 break
+            except urllib.error.URLError:
+                if prov == "local":
+                    raise RuntimeError("Локальная модель не запущена. В Termux выполни: bash ~/morfy-ai.sh и оставь Termux открытым.")
+                raise
     raise RuntimeError("Все модели недоступны. Последняя ошибка: " + last)
 
 
@@ -179,14 +190,14 @@ def fetch_models(cfg):
     return ids
 
 
-def build_system(cfg):
+def build_system(cfg, last=""):
     s = SYSTEM + "\nСейчас: " + time.strftime("%d.%m.%Y %H:%M")
     mode = cfg.get("mode", "Джарвис")
     s += "\n" + MODES.get(mode, MODES["Джарвис"])
     mem = jl(P_MEM, [])
     if mem:
         s += "\n\nЧто ты знаешь о пользователе:\n" + "\n".join("- " + m for m in mem)
-    if cfg.get("selfedit"):
+    if cfg.get("selfedit") and re.search(r"(?i)(себя|приложени|свой код|самоправ|патч|интерфейс|функци|измени)", last):
         try:
             src = open(__file__, encoding="utf-8").read()
         except Exception:
@@ -356,7 +367,7 @@ def main(page: ft.Page):
 
         def work():
             try:
-                out, used = ask(cfg, build_system(cfg), trim(hist))
+                out, used = ask(cfg, build_system(cfg, hist[-1]["content"] if hist else ""), trim(hist))
                 facts = re.findall(r"\[\[remember:\s*(.*?)\]\]", out, re.S)
                 if facts:
                     mem = jl(P_MEM, [])
@@ -494,7 +505,8 @@ def main(page: ft.Page):
     def open_settings(e=None):
         prov = ft.Dropdown(label="Провайдер", value=cfg.get("provider", "groq"),
                            options=[ft.dropdown.Option(k) for k in BASES])
-        key = ft.TextField(label="API-ключ", value=cfg.get("key", ""), password=True, can_reveal_password=True)
+        key = ft.TextField(label="API-ключ (для local не нужен)", value=cfg.get("key", ""),
+                           password=True, can_reveal_password=True)
 
         def opts(p):
             ids = list(dict.fromkeys(CATALOG.get(p, []) + cfg.get("live", {}).get(p, [])))
