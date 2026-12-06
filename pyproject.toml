@@ -1,0 +1,10 @@
+[project]
+name = "morfy"
+version = "1.0.0"
+description = "Morfy"
+requires-python = ">=3.10"
+dependencies = ["flet==0.28.3"]
+
+[tool.flet]
+product = "Morfy"
+org = "app.morfy"
